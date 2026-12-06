@@ -113,26 +113,32 @@ class _HomePageState extends State {
       if (globals.isLoggedIn &&
           globals.userId.isNotEmpty &&
           globals.idToken.isNotEmpty) {
-        final firestoreVideos = await getPastVideosFromFirestore(
+        final firestoreVideos = await fetchPastVideosFromFirestore(
           globals.userId,
           globals.idToken,
         );
 
-        if (firestoreVideos.isNotEmpty) {
+        // Null means the read failed: keep the cached copy rather than
+        // replacing it with an empty list.
+        if (firestoreVideos != null) {
+          final videos = mergePastVideos(null, firestoreVideos);
+          await savePastVideosLocally(videos);
+          if (!mounted) return;
           setState(() {
-            globals.pastVideos = firestoreVideos;
+            globals.pastVideos = videos;
           });
-          await savePastVideosLocally(firestoreVideos);
           return;
         }
       }
       final localVideos = await getPastVideosLocally();
+      if (!mounted) return;
       setState(() {
         globals.pastVideos = localVideos;
       });
     } catch (e) {
       print("Error loading past videos?! Error: $e");
       final localVideos = await getPastVideosLocally();
+      if (!mounted) return;
       setState(() {
         globals.pastVideos = localVideos;
       });
