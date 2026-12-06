@@ -291,13 +291,15 @@ class _ProfilePageState extends State<ProfilePage> {
 
   Future<void> _checkLoginStatus() async {
     try {
+      // Refresh first: if the session has ended, this clears it, and the old
+      // name and history must not be read back into memory afterwards.
+      final idToken = await _authService.validIdToken();
       final loggedIn = await _authService.isLoggedIn();
       if (loggedIn) {
         final email = await _authService.getCurrentUserEmail();
         final name = await _authService.getSavedUserName();
         final recentVideos = await getPastVideosLocally();
         //load new firestore
-        final idToken = await _authService.validIdToken();
         final isLightFromFirestore = await _authService
             .getThemePreferenceFromFirestore(globals.userId, idToken);
 

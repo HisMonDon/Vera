@@ -17,6 +17,29 @@ class AuthService {
   static const String _userEmailKey = 'user_email';
   static const String _expiryTimeKey = 'expiry_time';
 
+  /// Refresh errors that mean the session is over and the student has to
+  /// sign in again. Anything else (rate limits, an invalid or restricted API
+  /// key, server errors, no network) can pass, so the session is kept.
+  static const Set<String> _sessionEndedErrors = {
+    'TOKEN_EXPIRED',
+    'USER_DISABLED',
+    'USER_NOT_FOUND',
+    'INVALID_REFRESH_TOKEN',
+    'MISSING_REFRESH_TOKEN',
+  };
+
+  /// The error code in a Google API error body, e.g. 'TOKEN_EXPIRED', or ''
+  /// when the body has none.
+  static String _errorCode(String body) {
+    try {
+      final message = json.decode(body)['error']?['message'];
+      if (message is String) return message.split(' : ').first.trim();
+    } catch (_) {
+      // Not JSON, or not shaped like an error: no code.
+    }
+    return '';
+  }
+
   Future<void> saveUserName(String name) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('user_name', name);
@@ -322,12 +345,13 @@ class AuthService {
         return true;
       }
 
-      print("Failed to refresh token: ${response.statusCode}");
-      if (response.statusCode >= 400 && response.statusCode < 500) {
-        await _clearCredentials(prefs);
-        globals.isLoggedIn = false;
-        globals.userId = '';
-        globals.idToken = '';
+      final code = _errorCode(response.body);
+      print("Failed to refresh token: ${response.statusCode} $code");
+      // Signing out on any 4xx logged everyone out during a rate limit or an
+      // API key problem, and it left the name and history behind for the
+      // next person on the computer.
+      if (_sessionEndedErrors.contains(code)) {
+        await _clearSession(prefs);
       }
       return false;
     } catch (e) {
@@ -344,11 +368,27 @@ class AuthService {
     return token;
   }
 
-  Future<void> _clearCredentials(SharedPreferences prefs) async {
+  /// Ends the session on this device: the credentials, the account's cached
+  /// name and history, and their in-memory copies, so the next person on a
+  /// shared computer sees none of it. Theme and pet settings belong to the
+  /// device and stay.
+  Future<void> _clearSession(SharedPreferences prefs) async {
     await prefs.remove(_tokenKey);
     await prefs.remove(_refreshTokenKey);
     await prefs.remove(_userEmailKey);
     await prefs.remove(_expiryTimeKey);
+    await prefs.remove('userId');
+    await prefs.remove('user_name');
+    await prefs.remove('past_videos');
+    await prefs.remove('past_videos_list');
+
+    // The video player saves history whenever userId and idToken are set, so
+    // leaving them in memory kept writing to the signed-out account.
+    globals.isLoggedIn = false;
+    globals.userId = '';
+    globals.idToken = '';
+    globals.userName = '';
+    globals.pastVideos = List<String>.filled(maxPastVideos, '', growable: true);
   }
 
   Future<bool> isLoggedIn() async {
@@ -378,21 +418,7 @@ class AuthService {
 
   Future<void> signOut() async {
     final prefs = await SharedPreferences.getInstance();
-    await _clearCredentials(prefs);
-    // Also drop the account's personal data so the next person on a shared
-    // computer does not see it. Theme and pet settings belong to the device.
-    await prefs.remove('userId');
-    await prefs.remove('user_name');
-    await prefs.remove('past_videos');
-    await prefs.remove('past_videos_list');
-
-    // The video player saves history whenever userId and idToken are set, so
-    // leaving them in memory kept writing to the signed-out account.
-    globals.isLoggedIn = false;
-    globals.userId = '';
-    globals.idToken = '';
-    globals.userName = '';
-    globals.pastVideos = List<String>.filled(5, '', growable: true);
+    await _clearSession(prefs);
   }
 
   Future<void> saveUserNameToFirestore(

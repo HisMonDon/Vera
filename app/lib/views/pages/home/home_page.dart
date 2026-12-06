@@ -98,9 +98,11 @@ class _HomePageState extends State {
   //**_________________________________________ */
 
   Future _loadAuthData() async {
+    // Refresh first: if the session has ended, this clears the stored userId,
+    // and reading it beforehand would put the old account back in memory.
+    final idToken = await _authService.validIdToken();
     final prefs = await SharedPreferences.getInstance();
     final userId = prefs.getString('userId') ?? '';
-    final idToken = await _authService.validIdToken();
     if (!mounted) return;
     setState(() {
       globals.userId = userId;
