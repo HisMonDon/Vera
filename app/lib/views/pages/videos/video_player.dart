@@ -35,6 +35,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> {
   bool _hasSavedPastVideos = false;
   bool _isSavingPastVideos = false;
   bool _hasRecordedWatch = false;
+  String? _watchEntry;
   String stackedTitle = '';
   bool _isLoading = true;
   String? _errorMessage;
@@ -55,15 +56,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> {
       print("Error?? Blank Unit Title");
       return;
     }
-    final entry = '${globals.topicTitle}, ${globals.unitTitle}';
-    final updated = <String>[
-      entry,
-      ...globals.pastVideos.where((v) => v.isNotEmpty && v != entry),
-    ].take(5).toList();
-    while (updated.length < 5) {
-      updated.add('');
-    }
-    globals.pastVideos = updated;
+    // Kept so a retry from dispose() records this lesson even if the globals
+    // have moved on to another one by then.
+    _watchEntry = '${globals.topicTitle}, ${globals.unitTitle}';
+    globals.pastVideos = mergePastVideos(_watchEntry, globals.pastVideos);
   }
 
   void _onPlaybackChanged() {
@@ -75,7 +71,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> {
   }
 
   Future<void> _savePastVideos() async {
-    if (_hasSavedPastVideos || _isSavingPastVideos) return;
+    final entry = _watchEntry;
+    if (entry == null || _hasSavedPastVideos || _isSavingPastVideos) return;
     _isSavingPastVideos = true;
     try {
       final authService = AuthService();
@@ -84,9 +81,11 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> {
         _hasSavedPastVideos = true;
         return;
       }
-      _hasSavedPastVideos = await savePastVideosToFirestore(
+      // Sends only the new lesson; the service merges it into the history
+      // already on the account instead of overwriting it with this list.
+      _hasSavedPastVideos = await recordPastVideoInFirestore(
         globals.userId,
-        globals.pastVideos,
+        entry,
       );
     } catch (e) {
       print('Error saving to Firestore: $e');

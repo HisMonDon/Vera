@@ -108,3 +108,6 @@ migrate_working_dir/
 #.vscode/
 .VSCodeCounter/
 
+# Local review notes
+/problems.md
+

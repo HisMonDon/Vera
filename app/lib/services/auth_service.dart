@@ -1,8 +1,12 @@
 import 'dart:async';
 import 'package:http/http.dart' as http;
 import 'dart:convert';
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:vera/globals.dart' as globals;
+import 'package:vera/services/session_store.dart';
+
+/// The account's tokens, name and history. Tokens are kept in secure storage,
+/// and on a shared computer nothing is written to disk; see [SessionStore].
+SessionStore get _store => SessionStore.instance;
 
 class AuthService {
   final String apiKey = const String.fromEnvironment('FIREBASE_API_KEY');
@@ -12,30 +16,54 @@ class AuthService {
       'https://identitytoolkit.googleapis.com/v1/accounts:signUp';
   final String _tokenRefreshUrl = 'https://securetoken.googleapis.com/v1/token';
 
-  static const String _tokenKey = 'auth_token';
-  static const String _refreshTokenKey = 'refresh_token';
+  static const String _tokenKey = SessionStore.idTokenKey;
+  static const String _refreshTokenKey = SessionStore.refreshTokenKey;
   static const String _userEmailKey = 'user_email';
   static const String _expiryTimeKey = 'expiry_time';
 
+  /// Refresh errors that mean the session is over and the student has to
+  /// sign in again. Anything else (rate limits, an invalid or restricted API
+  /// key, server errors, no network) can pass, so the session is kept.
+  static const Set<String> _sessionEndedErrors = {
+    'TOKEN_EXPIRED',
+    'USER_DISABLED',
+    'USER_NOT_FOUND',
+    'INVALID_REFRESH_TOKEN',
+    'MISSING_REFRESH_TOKEN',
+  };
+
+  /// The error code in a Google API error body, e.g. 'TOKEN_EXPIRED', or ''
+  /// when the body has none.
+  static String _errorCode(String body) {
+    try {
+      final message = json.decode(body)['error']?['message'];
+      if (message is String) return message.split(' : ').first.trim();
+    } catch (_) {
+      // Not JSON, or not shaped like an error: no code.
+    }
+    return '';
+  }
+
   Future<void> saveUserName(String name) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('user_name', name);
+    await _store.setString('user_name', name);
   }
 
   Future<String?> getSavedUserName() async {
-    final prefs = await SharedPreferences.getInstance();
-    return prefs.getString('user_name');
+    return _store.getString('user_name');
+  }
+
+  /// The signed-in account's user id, or null when nobody is signed in.
+  Future<String?> getSavedUserId() async {
+    return _store.getString('userId');
   }
 
   //var pastVideos = List<String>.filled(5, '');
   Future<List<String>?> getPastVideos() async {
-    final prefs = await SharedPreferences.getInstance();
-    return prefs.getStringList('past_videos_list');
+    return _store.getStringList('past_videos_list');
   }
 
   Future<void> savePastVideos(List<String> videos) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setStringList('past_videos_list', videos);
+    await _store.setStringList('past_videos_list', videos);
   }
 
   static String _describeAuthError(String? code) {
@@ -71,7 +99,13 @@ class AuthService {
     return 'Could not reach the server. Please check your connection.';
   }
 
-  Future<bool> signInWithEmail(String email, String password) async {
+  /// With [sharedComputer], the session ends when the tab or app closes and
+  /// nothing about the account is written to disk.
+  Future<bool> signInWithEmail(
+    String email,
+    String password, {
+    bool sharedComputer = false,
+  }) async {
     globals.errorMessage = '';
     try {
       final response = await http
@@ -95,6 +129,7 @@ class AuthService {
       }
 
       final data = json.decode(response.body);
+      await _store.beginSession(shared: sharedComputer);
       await _saveAuthData(data, email);
 
       try {
@@ -109,6 +144,19 @@ class AuthService {
       } catch (firestoreError) {
         print("Firestore error: $firestoreError");
       }
+
+      // Start from the account's own history. Keeping whatever was in memory
+      // (lessons watched while signed out, possibly by someone else) and
+      // saving it on the next lesson used to replace the server list.
+      final history = await fetchPastVideosFromFirestore(
+        data['localId'],
+        data['idToken'],
+      );
+      globals.pastVideos = mergePastVideos(null, history ?? const []);
+      if (history != null) {
+        await savePastVideosLocally(globals.pastVideos);
+      }
+
       globals.isLoggedIn = true;
       globals.userId = data['localId'];
       globals.idToken = data['idToken'];
@@ -196,11 +244,13 @@ class AuthService {
     }
   }
 
+  /// See [signInWithEmail] for [sharedComputer].
   Future<bool> registerWithEmail(
     String email,
     String password,
-    String name,
-  ) async {
+    String name, {
+    bool sharedComputer = false,
+  }) async {
     globals.errorMessage = '';
     try {
       final response = await http
@@ -224,6 +274,7 @@ class AuthService {
       }
 
       final data = json.decode(response.body);
+      await _store.beginSession(shared: sharedComputer);
       await _saveAuthData(data, email);
       globals.isLoggedIn = true;
       globals.userId = data['localId'];
@@ -250,7 +301,6 @@ class AuthService {
   }
 
   Future<void> _saveAuthData(Map<String, dynamic> data, String email) async {
-    final prefs = await SharedPreferences.getInstance();
     final token = data['idToken'];
     final refreshToken = data['refreshToken'];
     final expiresIn = int.parse(data['expiresIn']);
@@ -259,22 +309,21 @@ class AuthService {
         .toIso8601String();
     final localId = data['localId'];
 
-    await prefs.setString(_tokenKey, token);
-    await prefs.setString(_refreshTokenKey, refreshToken);
-    await prefs.setString(_userEmailKey, email);
-    await prefs.setString(_expiryTimeKey, expiryTime);
-    await prefs.setString('userId', localId);
+    await _store.setString(_tokenKey, token);
+    await _store.setString(_refreshTokenKey, refreshToken);
+    await _store.setString(_userEmailKey, email);
+    await _store.setString(_expiryTimeKey, expiryTime);
+    await _store.setString('userId', localId);
     globals.userId = localId;
     globals.idToken = token;
   }
 
   Future<bool> refreshToken() async {
-    final prefs = await SharedPreferences.getInstance();
-    final refreshToken = prefs.getString(_refreshTokenKey);
+    final refreshToken = await _store.getString(_refreshTokenKey);
 
     if (refreshToken == null) return false;
 
-    final expiryTimeString = prefs.getString(_expiryTimeKey);
+    final expiryTimeString = await _store.getString(_expiryTimeKey);
     if (expiryTimeString != null) {
       final expiryTime = DateTime.tryParse(expiryTimeString);
       if (expiryTime != null &&
@@ -297,7 +346,7 @@ class AuthService {
 
       if (response.statusCode == 200) {
         final data = json.decode(response.body);
-        final email = prefs.getString(_userEmailKey) ?? '';
+        final email = await _store.getString(_userEmailKey) ?? '';
         final mappedData = {
           'idToken': data['id_token'],
           'refreshToken': data['refresh_token'],
@@ -309,12 +358,13 @@ class AuthService {
         return true;
       }
 
-      print("Failed to refresh token: ${response.statusCode}");
-      if (response.statusCode >= 400 && response.statusCode < 500) {
-        await _clearCredentials(prefs);
-        globals.isLoggedIn = false;
-        globals.userId = '';
-        globals.idToken = '';
+      final code = _errorCode(response.body);
+      print("Failed to refresh token: ${response.statusCode} $code");
+      // Signing out on any 4xx logged everyone out during a rate limit or an
+      // API key problem, and it left the name and history behind for the
+      // next person on the computer.
+      if (_sessionEndedErrors.contains(code)) {
+        await _clearSession();
       }
       return false;
     } catch (e) {
@@ -325,28 +375,35 @@ class AuthService {
 
   Future<String> validIdToken() async {
     await refreshToken();
-    final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString(_tokenKey) ?? '';
+    final token = await _store.getString(_tokenKey) ?? '';
     globals.idToken = token;
     return token;
   }
 
-  Future<void> _clearCredentials(SharedPreferences prefs) async {
-    await prefs.remove(_tokenKey);
-    await prefs.remove(_refreshTokenKey);
-    await prefs.remove(_userEmailKey);
-    await prefs.remove(_expiryTimeKey);
+  /// Ends the session on this device: the credentials, the account's cached
+  /// name and history, and their in-memory copies, so the next person on a
+  /// shared computer sees none of it. Theme and pet settings belong to the
+  /// device and stay.
+  Future<void> _clearSession() async {
+    await _store.clear();
+
+    // The video player saves history whenever userId and idToken are set, so
+    // leaving them in memory kept writing to the signed-out account.
+    globals.isLoggedIn = false;
+    globals.userId = '';
+    globals.idToken = '';
+    globals.userName = '';
+    globals.pastVideos = List<String>.filled(maxPastVideos, '', growable: true);
   }
 
   Future<bool> isLoggedIn() async {
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final token = prefs.getString(_tokenKey);
+      final token = await _store.getString(_tokenKey);
       if (token == null) return false;
 
-      if (prefs.getString(_refreshTokenKey) != null) return true;
+      if (await _store.getString(_refreshTokenKey) != null) return true;
 
-      final expiryTimeString = prefs.getString(_expiryTimeKey);
+      final expiryTimeString = await _store.getString(_expiryTimeKey);
       if (expiryTimeString == null) return false;
       return DateTime.parse(expiryTimeString).isAfter(DateTime.now());
     } catch (e) {
@@ -356,30 +413,14 @@ class AuthService {
 
   Future<String?> getCurrentUserEmail() async {
     try {
-      final prefs = await SharedPreferences.getInstance();
-      return prefs.getString(_userEmailKey);
+      return await _store.getString(_userEmailKey);
     } catch (e) {
       return null;
     }
   }
 
   Future<void> signOut() async {
-    final prefs = await SharedPreferences.getInstance();
-    await _clearCredentials(prefs);
-    // Also drop the account's personal data so the next person on a shared
-    // computer does not see it. Theme and pet settings belong to the device.
-    await prefs.remove('userId');
-    await prefs.remove('user_name');
-    await prefs.remove('past_videos');
-    await prefs.remove('past_videos_list');
-
-    // The video player saves history whenever userId and idToken are set, so
-    // leaving them in memory kept writing to the signed-out account.
-    globals.isLoggedIn = false;
-    globals.userId = '';
-    globals.idToken = '';
-    globals.userName = '';
-    globals.pastVideos = List<String>.filled(5, '', growable: true);
+    await _clearSession();
   }
 
   Future<void> saveUserNameToFirestore(
@@ -480,18 +521,87 @@ class AuthService {
 }
 
 Future<void> savePastVideos(List<String> videos) async {
-  final prefs = await SharedPreferences.getInstance();
-  await prefs.setStringList('past_videos_list', videos);
+  await _store.setStringList('past_videos_list', videos);
 }
 
-Future<bool> savePastVideosToFirestore(
+/// How many recently watched lessons are kept. Matches the `pastVideos` size
+/// limit in firestore.rules.
+const int maxPastVideos = 5;
+
+/// Newest-first watch history: [newest] (when given), then [existing] in
+/// order, skipping blanks and repeats, capped at [maxPastVideos] and padded
+/// with '' so the Home list always has the same number of rows.
+List<String> mergePastVideos(String? newest, Iterable<String> existing) {
+  final merged = <String>[];
+  for (final video in [if (newest != null) newest, ...existing]) {
+    if (video.isEmpty || merged.contains(video)) continue;
+    merged.add(video);
+    if (merged.length == maxPastVideos) break;
+  }
+  while (merged.length < maxPastVideos) {
+    merged.add('');
+  }
+  return merged;
+}
+
+/// The watch history stored on the account, or null when it could not be
+/// read. A missing document or field is an empty history, not a failure.
+///
+/// Callers must not write history after a null: without the server copy, the
+/// write would replace lessons recorded on another device or before sign-in.
+Future<List<String>?> fetchPastVideosFromFirestore(
   String uid,
-  List<String> pastVideos,
+  String idToken,
 ) async {
-  if (uid.isEmpty) return false;
+  if (uid.isEmpty || idToken.isEmpty) return null;
+  final url =
+      'https://firestore.googleapis.com/v1/projects/vera-a4111/databases/(default)/documents/users/$uid';
+  try {
+    final response = await http.get(
+      Uri.parse(url),
+      headers: {'Authorization': 'Bearer $idToken'},
+    ).timeout(const Duration(seconds: 15));
+
+    // No profile document yet, e.g. a new account whose first write failed.
+    if (response.statusCode == 404) return <String>[];
+    if (response.statusCode != 200) return null;
+
+    final data = json.decode(response.body);
+    final values = data['fields']?['pastVideos']?['arrayValue']?['values'];
+    if (values is! List) return <String>[];
+    return values
+        .map((item) => item is Map ? item['stringValue'] : null)
+        .whereType<String>()
+        .toList();
+  } catch (e) {
+    print("Error fetching past videos from Firestore: $e");
+    return null;
+  }
+}
+
+/// Puts [entry] at the top of the account's watch history.
+///
+/// Reads the server copy first and merges into it, so neither a fresh sign-in
+/// (when the local list is empty) nor a second device can replace the history
+/// with a shorter list. Writes nothing and returns false when the server copy
+/// cannot be read.
+Future<bool> recordPastVideoInFirestore(String uid, String entry) async {
+  if (uid.isEmpty || entry.isEmpty) return false;
 
   final freshToken = await AuthService().validIdToken();
   if (freshToken.isEmpty) return false;
+
+  final serverVideos = await fetchPastVideosFromFirestore(uid, freshToken);
+  if (serverVideos == null) return false;
+
+  // Server order first, since it already holds lessons watched on other
+  // devices. This device's entries that never reached the server (for
+  // example, watched while offline) fill any rows left over, but only when
+  // they belong to the same account.
+  final pastVideos = mergePastVideos(entry, [
+    ...serverVideos,
+    if (globals.userId == uid) ...globals.pastVideos,
+  ]);
 
   final url =
       'https://firestore.googleapis.com/v1/projects/vera-a4111/databases/(default)/documents/users/$uid?updateMask.fieldPaths=pastVideos';
@@ -500,75 +610,50 @@ Future<bool> savePastVideosToFirestore(
       .map((video) => {'stringValue': video})
       .toList();
 
-  final response = await http
-      .patch(
-        Uri.parse(url),
-        headers: {
-          'Authorization': 'Bearer $freshToken',
-          'Content-Type': 'application/json',
-        },
-        body: json.encode({
-          'fields': {
-            'pastVideos': {
-              'arrayValue': {'values': videoValues},
-            },
-          },
-        }),
-      )
-      .timeout(const Duration(seconds: 15));
-
-  if (response.statusCode == 200) {
-    globals.pastVideos = pastVideos;
-    await savePastVideosLocally(pastVideos);
-    print("Successfully saved past videos to Firestore.");
-    return true;
-  }
-  print(
-    "Failed to save past videos to Firestore. Status: ${response.statusCode}, Body: ${response.body}",
-  );
-  return false;
-}
-
-Future<List<String>> getPastVideosFromFirestore(
-  String uid,
-  String idToken,
-) async {
-  final url =
-      'https://firestore.googleapis.com/v1/projects/vera-a4111/databases/(default)/documents/users/$uid';
-  List<String> videoList = [];
-
   try {
-    final response = await http.get(
-      Uri.parse(url),
-      headers: {'Authorization': 'Bearer $idToken'},
-    );
+    final response = await http
+        .patch(
+          Uri.parse(url),
+          headers: {
+            'Authorization': 'Bearer $freshToken',
+            'Content-Type': 'application/json',
+          },
+          body: json.encode({
+            'fields': {
+              'pastVideos': {
+                'arrayValue': {'values': videoValues},
+              },
+            },
+          }),
+        )
+        .timeout(const Duration(seconds: 15));
 
-    if (response.statusCode == 200) {
-      final data = json.decode(response.body);
-      if (data['fields']?['pastVideos']?['arrayValue']?['values'] != null) {
-        videoList = data['fields']['pastVideos']['arrayValue']['values']
-            .map<String>((item) => item['stringValue'] as String)
-            .toList();
-      }
+    if (response.statusCode != 200) {
+      print(
+        "Failed to save past videos to Firestore. Status: ${response.statusCode}, Body: ${response.body}",
+      );
+      return false;
     }
   } catch (e) {
-    print("Error fetching past videos from Firestore: $e");
+    print("Error saving past videos to Firestore: $e");
+    return false;
   }
 
-  while (videoList.length < 5) {
-    videoList.add('');
+  // Someone may have signed out (or in as someone else) while the request was
+  // in flight; don't show this account's history to them.
+  if (globals.userId == uid) {
+    globals.pastVideos = pastVideos;
+    await savePastVideosLocally(pastVideos);
   }
-  return videoList.take(5).toList();
+  return true;
 }
 
 Future<void> savePastVideosLocally(List<String> videos) async {
-  final prefs = await SharedPreferences.getInstance();
-  await prefs.setStringList('past_videos', videos);
+  await _store.setStringList('past_videos', videos);
 }
 
 Future<List<String>> getPastVideosLocally() async {
-  final prefs = await SharedPreferences.getInstance();
-  final savedVideos = prefs.getStringList('past_videos');
+  final savedVideos = await _store.getStringList('past_videos');
 
   if (savedVideos == null || savedVideos.isEmpty) {
     return List<String>.filled(5, '');

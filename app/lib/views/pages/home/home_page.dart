@@ -12,7 +12,6 @@ import 'package:vera/globals.dart' as globals;
 import 'package:vera/views/pages/videos/physics_videos/topic_registry.dart';
 import 'package:vera/views/pages/videos/physics_videos/video_catalog.dart';
 import 'package:vera/services/auth_service.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 //import 'package:video_thumbnail/video_thumbnail.dart'; perchance use this for later purposes if current extractvideoimage still doesnt support ios or android in future?
 import 'package:media_kit/media_kit.dart';
 import 'dart:ui' as ui;
@@ -98,9 +97,10 @@ class _HomePageState extends State {
   //**_________________________________________ */
 
   Future _loadAuthData() async {
-    final prefs = await SharedPreferences.getInstance();
-    final userId = prefs.getString('userId') ?? '';
+    // Refresh first: if the session has ended, this clears the stored userId,
+    // and reading it beforehand would put the old account back in memory.
     final idToken = await _authService.validIdToken();
+    final userId = await _authService.getSavedUserId() ?? '';
     if (!mounted) return;
     setState(() {
       globals.userId = userId;
@@ -113,26 +113,32 @@ class _HomePageState extends State {
       if (globals.isLoggedIn &&
           globals.userId.isNotEmpty &&
           globals.idToken.isNotEmpty) {
-        final firestoreVideos = await getPastVideosFromFirestore(
+        final firestoreVideos = await fetchPastVideosFromFirestore(
           globals.userId,
           globals.idToken,
         );
 
-        if (firestoreVideos.isNotEmpty) {
+        // Null means the read failed: keep the cached copy rather than
+        // replacing it with an empty list.
+        if (firestoreVideos != null) {
+          final videos = mergePastVideos(null, firestoreVideos);
+          await savePastVideosLocally(videos);
+          if (!mounted) return;
           setState(() {
-            globals.pastVideos = firestoreVideos;
+            globals.pastVideos = videos;
           });
-          await savePastVideosLocally(firestoreVideos);
           return;
         }
       }
       final localVideos = await getPastVideosLocally();
+      if (!mounted) return;
       setState(() {
         globals.pastVideos = localVideos;
       });
     } catch (e) {
       print("Error loading past videos?! Error: $e");
       final localVideos = await getPastVideosLocally();
+      if (!mounted) return;
       setState(() {
         globals.pastVideos = localVideos;
       });
