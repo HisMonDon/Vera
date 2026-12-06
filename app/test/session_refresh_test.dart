@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -7,13 +8,15 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:vera/globals.dart' as globals;
 import 'package:vera/services/auth_service.dart';
+import 'package:vera/services/session_store.dart';
 
 const _history = ['Kinematics, Unit 1', '', '', '', ''];
 
+/// What the secure storage mock holds; the mock reads and writes this map.
+late Map<String, String> _secure;
+
 /// A signed-in student whose ID token has expired, so the next call refreshes.
 Map<String, Object> _expiredSession() => {
-  'auth_token': 'old-id',
-  'refresh_token': 'refresh-1',
   'user_email': 'sam@example.com',
   'expiry_time': DateTime.now()
       .subtract(const Duration(minutes: 1))
@@ -56,8 +59,8 @@ Future<T> _withRefreshResponse<T>(
 
 Future<void> _expectSessionKept() async {
   final prefs = await SharedPreferences.getInstance();
-  expect(prefs.getString('refresh_token'), 'refresh-1');
-  expect(prefs.getString('auth_token'), 'old-id');
+  expect(_secure['refresh_token'], 'refresh-1');
+  expect(_secure['auth_token'], 'old-id');
   expect(prefs.getString('userId'), 'uid-1');
   expect(prefs.getString('user_name'), 'Sam');
   expect(prefs.getStringList('past_videos'), _history);
@@ -81,6 +84,7 @@ Future<void> _expectSessionCleared() async {
   ]) {
     expect(prefs.containsKey(key), isFalse, reason: '$key should be removed');
   }
+  expect(_secure, isEmpty);
   // Device settings, not account data.
   expect(prefs.getBool('isLightTheme'), isTrue);
   expect(prefs.getBool('petEnabled'), isFalse);
@@ -96,7 +100,10 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   setUp(() {
+    _secure = {'auth_token': 'old-id', 'refresh_token': 'refresh-1'};
+    FlutterSecureStorage.setMockInitialValues(_secure);
     SharedPreferences.setMockInitialValues(_expiredSession());
+    SessionStore.instance.resetForTest();
     _signedInGlobals();
   });
 
@@ -194,9 +201,8 @@ void main() {
     );
 
     expect(ok, isTrue);
-    final prefs = await SharedPreferences.getInstance();
-    expect(prefs.getString('auth_token'), 'new-id');
-    expect(prefs.getString('refresh_token'), 'refresh-2');
+    expect(_secure['auth_token'], 'new-id');
+    expect(_secure['refresh_token'], 'refresh-2');
     expect(globals.idToken, 'new-id');
     expect(globals.userName, 'Sam');
   });

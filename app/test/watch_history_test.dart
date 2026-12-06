@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -7,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:vera/globals.dart' as globals;
 import 'package:vera/services/auth_service.dart';
+import 'package:vera/services/session_store.dart';
 
 /// Stands in for Firebase Auth and Firestore so no request leaves the test.
 class _FakeBackend {
@@ -80,9 +82,11 @@ List<String> _blank() => List<String>.filled(5, '', growable: true);
 
 /// A signed-in session whose ID token is still fresh, so no refresh happens.
 void _signedInPrefs({List<String>? cachedHistory}) {
-  SharedPreferences.setMockInitialValues({
+  FlutterSecureStorage.setMockInitialValues({
     'auth_token': 'id-1',
     'refresh_token': 'refresh-1',
+  });
+  SharedPreferences.setMockInitialValues({
     'user_email': 'sam@example.com',
     'expiry_time': DateTime.now()
         .add(const Duration(hours: 1))
@@ -99,6 +103,8 @@ void main() {
 
   setUp(() {
     backend = _FakeBackend();
+    FlutterSecureStorage.setMockInitialValues({});
+    SessionStore.instance.resetForTest();
     globals.isLoggedIn = false;
     globals.userId = '';
     globals.idToken = '';

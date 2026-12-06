@@ -12,7 +12,6 @@ import 'package:vera/globals.dart' as globals;
 import 'package:vera/views/pages/videos/physics_videos/topic_registry.dart';
 import 'package:vera/views/pages/videos/physics_videos/video_catalog.dart';
 import 'package:vera/services/auth_service.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 //import 'package:video_thumbnail/video_thumbnail.dart'; perchance use this for later purposes if current extractvideoimage still doesnt support ios or android in future?
 import 'package:media_kit/media_kit.dart';
 import 'dart:ui' as ui;
@@ -101,8 +100,7 @@ class _HomePageState extends State {
     // Refresh first: if the session has ended, this clears the stored userId,
     // and reading it beforehand would put the old account back in memory.
     final idToken = await _authService.validIdToken();
-    final prefs = await SharedPreferences.getInstance();
-    final userId = prefs.getString('userId') ?? '';
+    final userId = await _authService.getSavedUserId() ?? '';
     if (!mounted) return;
     setState(() {
       globals.userId = userId;

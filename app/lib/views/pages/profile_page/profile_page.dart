@@ -36,6 +36,10 @@ class _ProfilePageState extends State<ProfilePage> {
   bool _isLoading = false;
   bool _isInitializing = true;
   bool _isLogin = true;
+
+  /// Keep the session only until the tab or app closes, for school labs and
+  /// library computers.
+  bool _sharedComputer = false;
   bool isLoggedIn = false;
   String _userEmail = '';
   String? _errorMessage;
@@ -351,17 +355,20 @@ class _ProfilePageState extends State<ProfilePage> {
         success = await _authService.signInWithEmail(
           _emailController.text.trim(),
           _passwordController.text,
+          sharedComputer: _sharedComputer,
         );
       } else {
         success = await _authService.registerWithEmail(
           _emailController.text.trim(),
           _passwordController.text,
           _userNameController.text.trim(),
+          sharedComputer: _sharedComputer,
         );
       }
 
       if (success) {
-        TextInput.finishAutofillContext(shouldSave: true);
+        // Don't offer to save the password on a computer others use.
+        TextInput.finishAutofillContext(shouldSave: !_sharedComputer);
         globals.isLoggedIn = true;
         _emailController.clear();
         _passwordController.clear();
@@ -435,6 +442,36 @@ class _ProfilePageState extends State<ProfilePage> {
         );
       }
     }
+  }
+
+  Widget _buildSharedComputerOption() {
+    final textColor =
+        globals.isLight ? const Color.fromARGB(255, 15, 48, 40) : Colors.white;
+    return CheckboxListTile(
+      value: _sharedComputer,
+      onChanged: _isLoading
+          ? null
+          : (value) => setState(() => _sharedComputer = value ?? false),
+      controlAffinity: ListTileControlAffinity.leading,
+      contentPadding: EdgeInsets.zero,
+      activeColor: globals.isLight
+          ? const Color.fromARGB(255, 15, 48, 40)
+          : const Color.fromARGB(255, 167, 198, 131),
+      checkColor: globals.isLight
+          ? Colors.white
+          : const Color.fromARGB(255, 15, 48, 40),
+      side: BorderSide(color: textColor, width: 1.5),
+      title: Text(
+        'This is a shared computer',
+        style: TextStyle(color: textColor, fontSize: 16),
+      ),
+      subtitle: Text(
+        kIsWeb
+            ? 'Sign out when this tab closes'
+            : 'Sign out when Vera closes',
+        style: TextStyle(color: textColor.withValues(alpha: 0.75)),
+      ),
+    );
   }
 
   Widget _buildLoginForm() {
@@ -572,7 +609,8 @@ class _ProfilePageState extends State<ProfilePage> {
               ),
               const SizedBox(height: 16),
             ],
-            const SizedBox(height: 24),
+            _buildSharedComputerOption(),
+            const SizedBox(height: 16),
             if (_isLoading)
               const Center(child: CircularProgressIndicator())
             else
