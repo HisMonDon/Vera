@@ -198,7 +198,7 @@ class _AboutThisAppPageState extends State<AboutThisAppPage> {
                 Row(children: [
                   ElevatedButton.icon(
                     onPressed: () {
-                      launchUrl(Uri.parse("https://www.chenyulu.dev"));
+                      launchUrl(Uri.parse("https://chenyu.lu"));
                     },
                     icon: const Icon(Icons.web),
                     label: const Text("Visit My Website"),
